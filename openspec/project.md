@@ -11,11 +11,11 @@ The work is the Kasparro five-phase assignment. Each phase must be runnable befo
 | Phase | Capability | OpenSpec change | Status |
 |---|---|---|---|
 | 1 | Investigate a disputed charge (read-only) | `changes/archive/2026-12-02-add-billing-investigation` | Implemented and archived |
-| 2 | Issue a refund under policy | `changes/add-policy-refunds` | Implemented; open issues |
-| — | Fixes found in Phase 2 live testing | `changes/harden-refund-intent-and-session-binding` | Proposed |
-| 3 | Coordinate a mixed complaint (multi-agent) | not started | — |
-| 4 | Remember the customer and recover the case | not started | — |
-| 5 | Evaluate and improve the agents | not started | — |
+| 2 | Issue a refund under policy | `changes/add-policy-refunds` | Implemented; review fixes done |
+| — | Review fixes (intent, replies, identity) | `changes/harden-refund-intent-and-session-binding` | Implemented 2026-12-04 |
+| 3 | Coordinate a mixed complaint (multi-agent) | `changes/add-multi-agent-cases` | Implemented 2026-12-04 |
+| 4 | Remember the customer and recover the case | not started | Designed: `planning/dabbadrop/prd-phase-4.md` |
+| 5 | Evaluate and improve the agents | not started | Designed: `planning/dabbadrop/prd-phase-5.md` |
 
 Planning documents (PRD, C4 diagrams, technical design, prompts) live in
 [`planning/dabbadrop/`](../planning/dabbadrop/README.md).

@@ -6,6 +6,7 @@ Request flow: routes -> controllers -> services -> models/database.
 from fastapi import APIRouter
 
 from app.routes import (
+    case_routes,
     chat_routes,
     customer_routes,
     dev_routes,
@@ -22,4 +23,5 @@ api_router.include_router(customer_routes.router)
 api_router.include_router(order_routes.router)
 api_router.include_router(payment_routes.router)
 api_router.include_router(refund_routes.router)
+api_router.include_router(case_routes.router)
 api_router.include_router(dev_routes.router)  # demo only

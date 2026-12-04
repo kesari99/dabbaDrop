@@ -27,6 +27,7 @@ export type Finding = {
 }
 
 export type ToolTrace = {
+  agent?: string | null // Phase 3: which agent made the call
   tool_name: string
   args: Record<string, unknown>
   status: string
@@ -58,7 +59,8 @@ export type Customer = { customer_id: number; name: string }
 export type ChatMessage = {
   role: 'user' | 'assistant'
   content: string
-  response?: ChatResponse // the structured investigation behind an assistant reply
+  response?: ChatResponse // the structured investigation behind an assistant reply (Phase 1–2)
+  caseResponse?: CaseChatResponse // the case behind a front-desk reply (Phase 3)
   isError?: boolean
 }
 
@@ -139,9 +141,97 @@ export function listRefundRequests() {
   return request<RefundRequestRow[]>('/refund-requests')
 }
 
-export function decideRequest(requestId: number, decision: 'approve' | 'reject') {
+// Reviewer only: the token (REVIEWER_TOKEN in server/.env) identifies the reviewer, and
+// expectedTotal is the proposal being decided. A changed proposal is refused (409).
+export function decideRequest(
+  requestId: number,
+  decision: 'approve' | 'reject',
+  expectedTotal: number,
+  reviewerToken: string,
+) {
   return request<RefundResult>(`/refund-requests/${requestId}/decision`, {
     method: 'POST',
-    body: JSON.stringify({ decision, reviewer_id: 'demo-reviewer' }),
+    headers: { 'Content-Type': 'application/json', 'X-Reviewer-Token': reviewerToken },
+    body: JSON.stringify({ decision, expected_total_inr: expectedTotal }),
+  })
+}
+
+// Phase 3: front desk, specialists and cases (backend /api/cases/*)
+export type IssueType = 'duplicate_charge' | 'late_delivery' | 'cold_food' | 'other'
+
+export type CaseIssue = {
+  issue_id: string
+  type: IssueType
+  status: string // open | assigned | investigated | resolved | needs_human | waiting_customer
+  assigned_to: string | null
+  owner: string | null
+  customer_text: string | null
+  customer_report: string | null
+  finding: Record<string, unknown> | null
+  evidence_refs: string[]
+  recommendation: string | null
+  outcome: string | null
+}
+
+export type CaseInfo = {
+  case_id: number
+  customer_id: number
+  order_id: number | null
+  status: string // open | in_progress | waiting_customer | waiting_human | resolved
+  issues: CaseIssue[]
+}
+
+export type CaseStoppingReason =
+  | 'completed'
+  | 'needs_more_info'
+  | 'waiting_human'
+  | 'llm_call_limit'
+  | 'agent_error'
+
+export type CaseChatResponse = {
+  role: 'assistant'
+  content: string
+  case_id: number | null
+  case: CaseInfo | null
+  trace: ToolTrace[]
+  refunds: LedgerEntry[]
+  refund_requests: RefundRequestRow[]
+  stopping_reason: CaseStoppingReason
+  error?: string | null
+  policy_override_attempt?: boolean
+}
+
+export type CaseEvent = {
+  event_id: number
+  agent: string
+  event_type: string
+  payload: Record<string, unknown>
+  created_at: string
+}
+
+export type CaseRecord = {
+  case: CaseInfo
+  events: CaseEvent[]
+  refund_requests: RefundRequestRow[]
+  refunds: LedgerEntry[]
+}
+
+export function sendCaseMessage(message: string, customerId: number | null, caseId: number | null) {
+  return request<CaseChatResponse>('/cases/chat', {
+    method: 'POST',
+    body: JSON.stringify({ message, customer_id: customerId, case_id: caseId }),
+  })
+}
+
+export function getCaseRecord(caseId: number, customerId: number) {
+  return request<CaseRecord>(`/cases/${caseId}?customer_id=${customerId}`)
+}
+
+// Reviewer only (same token as refund decisions).
+export function takeOwnership(caseId: number, issueId: string, reviewerToken: string) {
+  return request<CaseInfo>(`/cases/${caseId}/issues/${issueId}/ownership`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Reviewer-Token': reviewerToken },
+    body: JSON.stringify({}),
   })
 }

@@ -29,6 +29,15 @@ def submit_refund_request(
     from the ledger and returns a status plus customer_reply. Only status "issued" or
     "already_issued" with txn_ref values means money moved.
     """
+    if not tool_context.state.get("refund_requested"):
+        # The backend found no refund request in the customer's message. Nothing is written or
+        # logged, and the result is not used for the customer reply.
+        return {
+            "status": "not_requested",
+            "message": "The customer did not ask for a refund. Do not request one; "
+            "report the finding instead.",
+        }
+
     customer_id = tool_context.state.get("customer_id")  # bound by the backend, never the model
     if customer_id is None:
         result = {

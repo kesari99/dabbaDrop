@@ -33,6 +33,13 @@ class RefundRequest(TimestampMixin, Base):
         ForeignKey("orders.order_id"), nullable=False, index=True
     )
 
+    # The support case this refund belongs to (null for requests made before Phase 3).
+    case_id: Mapped[int | None] = mapped_column(
+        ForeignKey("cases.case_id"),
+        nullable=True,
+        index=True,
+    )
+
     lines: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB,
         nullable=False,

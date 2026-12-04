@@ -47,8 +47,8 @@ Target dates are to be confirmed by Kesari.
 | 1. Investigate a disputed charge | Billing Agent, two typed read-only lookups, typed finding with null ≠ ₹0, bounded loop, trace and stopping reason | Seeded 4471 → ₹340 extra; one charge → ₹0; payment data unavailable → amount unknown; zero refund rows | Built 2026-12-02; regressions after Phase 2 (§6) | TBD |
 | 2. Issue a refund under policy | Refund workflow (R1, R2, caps, ₹500 approval, 3/day limit, replays), approval API and Refund desk, guardrails | 4471 → ₹340 R1 and replay; 4478 pending → approve / reject; blocked: other customer, 4490 note, daily limit | Built 2026-12-03; open issues (§6) | TBD |
 | 3. Coordinate a mixed complaint | Front desk, order/delivery specialist, billing specialist; case IDs and handoffs; one merged reply | 4471 mixed ticket → ₹340 + ₹68 = ₹408 with two handoffs | Not started | TBD |
-| 4. Remember the customer and recover the case | Bounded retries with fallback to a person, session memory, profile service over MCP, checkpointing and resume | Preference survives a fresh session; lookup fails then recovers; crash after R1 resumes to ₹408 | Not started | TBD |
-| 5. Evaluate and improve | Replayable ticket set, trace-linked results table, latency/cost measurement, two-configuration experiment | Results table and configuration decision | Not started | TBD |
+| 4. Remember the customer and recover the case | Bounded retries with fallback to a person, session memory, profile service over MCP, checkpointing and resume | Preference survives a fresh session; lookup fails then recovers; crash after R1 resumes to ₹408 | Designed: [PRD Phase 4](prd-phase-4.md), [C4](architecture/c4-phase-4.md) | TBD |
+| 5. Evaluate and improve | Replayable ticket set, trace-linked results table, latency/cost measurement, two-configuration experiment | Results table and configuration decision | Designed: [PRD Phase 5](prd-phase-5.md), [C4](architecture/c4-phase-5.md) | TBD |
 
 ## 5. Out of scope
 - **Real money and payment providers.** All amounts are simulated rows in the local ledger.

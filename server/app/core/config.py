@@ -27,7 +27,12 @@ class Settings:
     gemini_model: str
     # Hard ceiling on LLM calls for one investigation (the "bounded loop").
     agent_max_llm_calls: int
+    # Ceiling for one Phase 3 case message (front desk plus both specialists).
+    case_max_llm_calls: int
     log_level: str
+    # The one reviewer allowed to decide refunds. Decisions are disabled without a token.
+    reviewer_id: str
+    reviewer_token: str
     # Built React app, served by FastAPI in production.
     client_dist: Path
 
@@ -43,7 +48,10 @@ def _load_settings() -> Settings:
         google_cloud_project=os.getenv("GOOGLE_CLOUD_PROJECT", ""),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
         agent_max_llm_calls=int(os.getenv("AGENT_MAX_LLM_CALLS", "8")),
+        case_max_llm_calls=int(os.getenv("CASE_MAX_LLM_CALLS", "20")),
         log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        reviewer_id=os.getenv("REVIEWER_ID", "reviewer-1"),
+        reviewer_token=os.getenv("REVIEWER_TOKEN", ""),
         client_dist=PROJECT_DIR / "client" / "dist",
     )
 

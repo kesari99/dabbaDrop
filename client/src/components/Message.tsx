@@ -1,6 +1,7 @@
 import { Bot, User } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { ChatMessage } from '@/services/chatApi'
+import { CasePanel } from './CasePanel'
 import { InvestigationPanel } from './InvestigationPanel'
 
 function Avatar({ kind }: { kind: 'bot' | 'user' }) {
@@ -16,7 +17,17 @@ function Avatar({ kind }: { kind: 'bot' | 'user' }) {
   )
 }
 
-export function Message({ message }: { message: ChatMessage }) {
+export function Message({
+  message,
+  customerId = null,
+  reviewerToken = '',
+  onNote = () => {},
+}: {
+  message: ChatMessage
+  customerId?: number | null
+  reviewerToken?: string
+  onNote?: (note: string) => void
+}) {
   if (message.role === 'user') {
     return (
       <div className="flex items-end justify-end gap-2.5">
@@ -41,6 +52,14 @@ export function Message({ message }: { message: ChatMessage }) {
           {message.content}
         </div>
         {message.response && <InvestigationPanel response={message.response} />}
+        {message.caseResponse && (
+          <CasePanel
+            response={message.caseResponse}
+            customerId={customerId}
+            reviewerToken={reviewerToken}
+            onNote={onNote}
+          />
+        )}
       </div>
     </div>
   )

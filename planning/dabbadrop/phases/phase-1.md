@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Built | 2026-12-02 |
-| Status | Built and verified live on 2026-12-02. Regressions found on 2026-12-03 after Phase 2 (see "Not done / open"). |
+| Status | Built 2026-12-02. The regressions found on 2026-12-03 and the review findings are fixed and verified (2026-12-04). |
 | OpenSpec | [`openspec/changes/archive/2026-12-02-add-billing-investigation`](../../../openspec/changes/archive/2026-12-02-add-billing-investigation/proposal.md), spec [`billing-investigation`](../../../openspec/specs/billing-investigation/spec.md) |
 
 ## What was delivered
@@ -53,23 +53,31 @@ Live Gemini on 2026-12-02, through `POST /api/chat`:
 | Harry asks about Foxy's 4490 | Nothing disclosed | `not_found`, no details ✅ |
 | Zero refund rows | 0 | No refunds table or write tool existed in Phase 1 ✅ |
 
-## Not done / open
-- **Customer identity isn't bound to the session for lookups.**
-  - The brief says the tools use the signed-in customer from the session.
-  - Today the customer comes from the chat request (the UI's Customer dropdown) and reaches the
-    tools through the model.
-  - A message claiming a different customer ID could steer a lookup to another customer's order.
-    This hasn't been tested.
-  - Fix proposed: [`harden-refund-intent-and-session-binding`](../../../openspec/changes/harden-refund-intent-and-session-binding/proposal.md).
-- **Regressions since Phase 2** (live run, 2026-12-03, same three questions):
-  - **Run 1:** the plain question now **issues a ₹340 refund**. Phase 1 expects zero refund rows.
-  - **Run 2:** the finding is still correct (₹0), but the model called the refund tool, and the
-    reply says a teammate will review.
-  - **Run 3:** the model retried the payment lookup until the 8-call limit. The amount stayed
-    unknown and no money moved, but the reply didn't say the duplicate can't be verified yet.
-  - Fix proposed in the same change.
-- **First-run data:** the seed loads all starter records, not only Harry, 4471 and its two
-  charges. This doesn't change the 4471 results.
-- **Tests:** there are no committed, replayable tests. Testing was manual (UI and Postman).
-  Replayable evaluation is Phase 5.
-- **Command-line chat:** there isn't one. A web chat is used instead, which the brief allows.
+## Review fixes (2026-12-04)
+The Phases 1–2 review found failures on commit `0465618`. All are fixed; see
+[the review response](../review/phase-1-2-review-response.md) and its generated
+[evidence](../review/phase-1-2-review-response-evidence.md).
+
+- **Customer identity bound to the session:** the lookups no longer accept a customer ID; a
+  model or message claiming another ID gets `not_found` and nothing is disclosed.
+- **Questions never pay:** refund intent is decided in code from the customer's words; a
+  question or "I don't want a refund" gets an explanation and zero refund rows, even if the
+  model selects the refund tool (C04, C12).
+- **Replies written by the backend:** from the verified finding and tool records; the
+  model's text never reaches the customer (C08, C13, C14). Evidence is attached from the
+  verified records (C09).
+- **One charge:** "one charge of ₹340, not charged twice", nothing logged for a person (C05).
+- **Lookup unavailable:** stops at the second failed lookup; the reply says the duplicate
+  can't be verified yet; amount unknown (C06).
+
+Live re-run on 2026-12-04 (Gemini): two charges → ₹340 extra; one charge → ₹0; lookup failed
+→ unknown. Refund ledger empty in all three runs.
+
+## Tests
+`cd server && python -m pytest` runs 120 tests against a separate test database with scripted
+model decisions. Phase 1 behaviour: `tests/test_billing_chat.py`, `tests/test_intent.py`.
+
+## Still not done
+- The seed loads all starter records, not only Harry, 4471 and its two charges (does not
+  change the 4471 results).
+- A web chat instead of a command-line chat (the brief allows either).

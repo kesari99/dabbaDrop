@@ -32,7 +32,8 @@ export function StatusBadge({
 }
 
 export function toolStatusTone(status: string): Tone {
-  if (status === 'success' || status === 'issued' || status === 'already_issued') return 'success'
-  if (status === 'unavailable') return 'danger'
-  return 'warn' // not_found, blocked, pending_*, needs_human, no_eligible_refund, ...
+  if (['success', 'issued', 'already_issued', 'recorded', 'handoff', 'resolved', 'completed'].includes(status))
+    return 'success'
+  if (['unavailable', 'agent_error', 'llm_call_limit'].includes(status)) return 'danger'
+  return 'warn' // not_found, rejected, blocked, pending_*, needs_human, waiting_*, ...
 }

@@ -21,6 +21,14 @@ class BadRequestError(AppError):
     status_code = 400
 
 
+class UnauthorizedError(AppError):
+    status_code = 401
+
+
+class ServiceUnavailableError(AppError):
+    status_code = 503
+
+
 class NotFoundError(AppError):
     status_code = 404
 

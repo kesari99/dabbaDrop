@@ -5,7 +5,7 @@ Run from server/:
     python -m app.database.seed --variant single_charge   # same, but P2 removed
     python -m app.database.seed --variant daily_limit     # same, but Harry already has 3 refunds today
 
-Every run WIPES customers, orders, payments and refunds first, so each test starts from a
+Every run WIPES customers, orders, payments, cases and refunds first, so each test starts from a
 known, fresh copy.
 
 Assignment ID  ->  database ID
@@ -57,7 +57,10 @@ def reset_and_seed(db: Session, variant: str = "seeded") -> None:
     if variant not in VARIANTS:
         raise ValueError(f"variant must be one of {VARIANTS}")
 
-    db.execute(text("TRUNCATE refunds, refund_requests, payments, orders, customers RESTART IDENTITY CASCADE"))
+    db.execute(text(
+        "TRUNCATE refunds, refund_requests, case_events, cases, payments, orders, customers "
+        "RESTART IDENTITY CASCADE"
+    ))
 
     for cid, name in CUSTOMERS:
         db.add(Customer(customer_id=cid, name=name))
@@ -88,7 +91,7 @@ def reset_and_seed(db: Session, variant: str = "seeded") -> None:
 
 def row_counts(db: Session) -> dict[str, int]:
     return {t: db.execute(text(f"SELECT count(*) FROM {t}")).scalar()
-            for t in ("customers", "orders", "payments", "refund_requests", "refunds")}
+            for t in ("customers", "orders", "payments", "cases", "case_events", "refund_requests", "refunds")}
 
 
 if __name__ == "__main__":

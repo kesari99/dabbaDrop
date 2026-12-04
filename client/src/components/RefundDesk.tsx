@@ -14,9 +14,13 @@ import { StatusBadge, toolStatusTone } from './StatusBadge'
 export function RefundDesk({
   refreshKey,
   onChange,
+  token,
+  onTokenChange,
 }: {
   refreshKey: number
   onChange: (note: string) => void
+  token: string // reviewer token, kept in memory only (shared with case ownership)
+  onTokenChange: (token: string) => void
 }) {
   const [open, setOpen] = useState(false)
   const [ledger, setLedger] = useState<LedgerEntry[]>([])
@@ -34,10 +38,10 @@ export function RefundDesk({
 
   useEffect(load, [load, refreshKey])
 
-  async function decide(id: number, decision: 'approve' | 'reject') {
+  async function decide(id: number, decision: 'approve' | 'reject', total: number) {
     setBusy(true)
     try {
-      const res = await decideRequest(id, decision)
+      const res = await decideRequest(id, decision, total, token)
       onChange(`Request #${id} ${decision === 'approve' ? 'approved' : 'rejected'}: ${res.customer_reply}`)
     } catch (e) {
       onChange(`Decision failed: ${(e as Error).message}`)
@@ -69,6 +73,14 @@ export function RefundDesk({
         <div className="mt-2 grid max-h-56 gap-3 overflow-y-auto rounded-lg border bg-card/60 p-3 sm:grid-cols-2">
           <section className="space-y-1.5">
             <h4 className="font-semibold">Refund requests</h4>
+            <input
+              type="password"
+              value={token}
+              onChange={(e) => onTokenChange(e.target.value)}
+              placeholder="Reviewer token (approve, reject, take ownership)"
+              autoComplete="off"
+              className="h-7 w-full rounded-md border bg-background px-2 text-xs outline-none focus:border-primary/60"
+            />
             {requests.length === 0 && <p className="text-muted-foreground">None yet.</p>}
             {requests.map((r) => (
               <div key={r.request_id} className="space-y-1 rounded-md border p-2">
@@ -82,10 +94,10 @@ export function RefundDesk({
                 </div>
                 {r.status === 'pending_approval' && (
                   <div className="flex gap-2">
-                    <Button size="sm" className="h-7" disabled={busy} onClick={() => decide(r.request_id, 'approve')}>
+                    <Button size="sm" className="h-7" disabled={busy} onClick={() => decide(r.request_id, 'approve', r.total_inr)}>
                       <Check className="size-3" /> Approve
                     </Button>
-                    <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => decide(r.request_id, 'reject')}>
+                    <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => decide(r.request_id, 'reject', r.total_inr)}>
                       <X className="size-3" /> Reject
                     </Button>
                   </div>

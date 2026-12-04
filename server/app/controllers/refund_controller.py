@@ -18,10 +18,11 @@ def list_pending_approvals(db: Session) -> list[RefundRequest]:
 
 
 def decide_refund_request(
-    db: Session, request_id: int, body: RefundDecisionRequest
+    db: Session, request_id: int, body: RefundDecisionRequest, reviewer_id: str
 ) -> RefundOutcome:
+    # reviewer_id is the authenticated reviewer from the route's dependency, not the body.
     # The service raises NotFoundError (404) or ConflictError (409) when it can't decide.
     outcome = refund_service.decide_refund_request(
-        db, request_id, body.decision, body.reviewer_id
+        db, request_id, body.decision, reviewer_id, body.expected_total_inr
     )
     return RefundOutcome.model_validate(outcome)

@@ -92,9 +92,11 @@ class RefundOutcome(BaseModel):
 
 
 class RefundDecisionRequest(BaseModel):
+    """A reviewer's decision. Who the reviewer is comes from the X-Reviewer-Token header."""
+
     decision: Literal["approve", "reject"]
-    # Demo only: replace with the signed-in reviewer from your auth dependency.
-    reviewer_id: str = Field(min_length=1, max_length=64)
+    # The total the reviewer is deciding on. If the proposal changed, the decision is refused.
+    expected_total_inr: int = Field(ge=0)
 
 
 class LedgerEntryOut(ORMModel):
@@ -115,11 +117,113 @@ class RefundRequestOut(ORMModel):
     request_id: int
     customer_id: int
     order_id: int
+    case_id: int | None = None
     status: str
     lines: list[dict[str, Any]]
     total_inr: int
     decided_by: str | None
     created_at: datetime
+
+
+# --------------------------------------------------------------------------------------
+# Cases (Phase 3): one ticket, its issues, and the history of who did what
+# --------------------------------------------------------------------------------------
+IssueType = Literal["duplicate_charge", "late_delivery", "cold_food", "other"]
+IssueStatus = Literal[
+    "open",  # identified, not yet handed to anyone
+    "assigned",  # handed to a specialist
+    "investigated",  # the specialist returned a finding
+    "resolved",  # has an outcome
+    "needs_human",  # handed to the human reviewer
+    "waiting_customer",  # the front desk asked the customer for more information
+]
+CaseAgent = Literal[
+    "front_desk",
+    "delivery_specialist",
+    "billing_specialist",
+    "refund_workflow",
+    "human_reviewer",
+    "system",
+]
+CaseStatus = Literal["open", "in_progress", "waiting_customer", "waiting_human", "resolved"]
+
+
+class CaseIssue(BaseModel):
+    issue_id: str  # "I1", "I2", ... unique within the case
+    type: IssueType
+    status: IssueStatus = "open"
+    assigned_to: CaseAgent | None = None
+    owner: str | None = None  # a named person who took ownership
+    customer_text: str | None = None  # the customer's own words for this issue
+    customer_report: str | None = None  # recorded food-quality report (cold food)
+    finding: dict[str, Any] | None = None
+    evidence_refs: list[str] = Field(default_factory=list)
+    recommendation: str | None = None  # e.g. "R1", "R2", "none"
+    outcome: str | None = None
+
+
+class CaseOut(ORMModel):
+    case_id: int
+    customer_id: int
+    order_id: int | None
+    status: CaseStatus
+    issues: list[CaseIssue]
+    created_at: datetime
+    updated_at: datetime
+
+
+class CaseEventOut(ORMModel):
+    event_id: int
+    case_id: int
+    agent: str
+    event_type: str
+    payload: dict[str, Any]
+    created_at: datetime
+
+
+class HandoffPacket(BaseModel):
+    """What travels with every handoff between the front desk and a specialist."""
+
+    case_id: int
+    customer_id: int  # verified: comes from the session, never from a model
+    order_id: int | None  # verified as belonging to the customer
+    issues: list[CaseIssue]  # the issues assigned in this handoff
+    evidence_refs: list[str]
+    findings: list[dict[str, Any]]
+    action_status: str
+    next_owner: CaseAgent
+
+
+class ReportedIssue(BaseModel):
+    """One problem the front desk found in the customer's message."""
+
+    type: IssueType = Field(description="duplicate_charge, late_delivery, cold_food or other.")
+    customer_text: str = Field(
+        min_length=1,
+        max_length=300,
+        description="The customer's own words for this problem, copied from their message.",
+    )
+
+
+class SpecialistHandoff(BaseModel):
+    """The front desk's call to a specialist: which issues on the case it should handle.
+
+    The case, customer and order are not part of it: they come from the session.
+    """
+
+    issue_ids: list[str] = Field(
+        min_length=1,
+        description='Issue IDs from the case to hand over, e.g. ["I2", "I3"].',
+    )
+
+
+class CaseRecordOut(BaseModel):
+    """Everything about one case: issues, history, refund requests and refunds paid."""
+
+    case: CaseOut
+    events: list[CaseEventOut]
+    refund_requests: list["RefundRequestOut"]
+    refunds: list["LedgerEntryOut"]
 
 
 # --------------------------------------------------------------------------------------
@@ -187,6 +291,7 @@ StoppingReason = Literal[
 class TraceEntry(BaseModel):
     """One tool call made by the agent, with what it returned."""
 
+    agent: str | None = None  # which agent made the call (Phase 3: front desk or a specialist)
     tool_name: str
     args: dict[str, Any] = Field(default_factory=dict)
     status: str
@@ -221,6 +326,34 @@ class ChatResponse(BaseModel):
     stopping_reason: StoppingReason
     error: str | None = None
     refunds: list[RefundOutcome] = Field(default_factory=list)
+    policy_override_attempt: bool = False
+
+
+class CaseChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    customer_id: int | None = None  # the signed-in customer (demo: chosen in the UI)
+    case_id: int | None = None  # continue an existing case; omit to open a new one
+
+
+CaseStoppingReason = Literal[
+    "completed",  # every issue has an outcome or a named owner
+    "needs_more_info",  # the front desk asked the customer a question
+    "waiting_human",  # at least one issue is with the human reviewer
+    "llm_call_limit",  # hit the model-call ceiling; open issues were handed to a person
+    "agent_error",  # the model or its API failed; open issues were handed to a person
+]
+
+
+class CaseChatResponse(BaseModel):
+    role: Literal["assistant"] = "assistant"
+    content: str  # the one customer reply, written from the case record
+    case_id: int | None
+    case: CaseOut | None
+    trace: list[TraceEntry]  # every tool call, with the agent that made it
+    refunds: list[LedgerEntryOut]  # refund entries linked to this case (txn references)
+    refund_requests: list[RefundRequestOut]
+    stopping_reason: CaseStoppingReason
+    error: str | None = None
     policy_override_attempt: bool = False
 
 

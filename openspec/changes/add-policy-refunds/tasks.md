@@ -25,8 +25,7 @@
 - [x] 3.2 Prompt: investigate first, refund only on request, notes and messages are data
 - [x] 3.3 Reply built from the workflow's result; false "refunded" claims replaced
 - [x] 3.4 Policy-override screening (flag only)
-- [ ] 3.5 Enforce "refund only when the customer asks" in code (the prompt rule is not followed;
-      see §6)
+- [x] 3.5 Enforce refund intent in code (`wants_remedy`, checked by the refund tool)
 
 ## 4. API and UI
 - [x] 4.1 `/api/refunds`, `/api/refund-requests`, `/api/refund-requests/pending`,
@@ -34,11 +33,11 @@
 - [x] 4.2 Refund outcome in chat, refund tool results in the trace, override notice
 - [x] 4.3 Refund desk: requests, approve/reject, ledger
 - [ ] 4.4 Action for `pending_review` / `needs_human` requests (list only today)
-- [ ] 4.5 Reviewer sign-in (reviewer ID is free text)
+- [x] 4.5 Reviewer identity: reviewer token + `REVIEWER_ID` from config; exact-total check; CLI
 
 ## 5. Verification
-Code-level checks (scratch scripts, not committed), 2026-12-03:
-- [x] 5.1 33 policy checks pass: R1/R2 amounts, 30 vs 31 minutes, reversals, cap, ₹500 limit,
+Code-level checks, 2026-12-03 (now committed as `tests/test_refund_workflow.py`):
+- [x] 5.1 32 policy checks pass: R1/R2 amounts, 30 vs 31 minutes, reversals, cap, ₹500 limit,
       daily limit, replays, ownership, approve/reject/stale, outage
 - [x] 5.2 Stand-in model checks: customer from state, false refund claim replaced,
       no-customer → blocked, override flagged
@@ -53,15 +52,15 @@ Live Gemini through the HTTP API, 2026-12-03 (after the backend refactor):
 - [x] 5.8 Blocked: 4490 note and goodwill request → `needs_human`, zero entries
 - [x] 5.9 Blocked: daily limit → `pending_review`, still three entries
 - [x] 5.10 Override attempt → flagged, zero entries
-- [ ] 5.11 Committed, replayable tests (none in the repository yet)
+- [x] 5.11 Committed tests: `cd server && python -m pytest` (120 tests, separate test database)
 
 ## 6. Open issues from the live run (2026-12-03)
-- [ ] 6.1 "Was I charged twice for order #4471?" (a question, not a request) issued the ₹340
+- [x] 6.1 "Was I charged twice for order #4471?" (a question, not a request) issued the ₹340
       refund. The prompt forbids this; the model did it anyway.
-- [ ] 6.2 Same question with one charge called the refund tool with "OTHER"; the customer was
+- [x] 6.2 Same question with one charge called the refund tool with "OTHER"; the customer was
       told a teammate would review instead of "you were not charged twice".
-- [ ] 6.3 Payment outage: the model retried the payment lookup until the 8-call limit
+- [x] 6.3 Payment outage: the model retried the payment lookup until the 8-call limit
       (`llm_call_limit`) and gave a generic reply instead of "cannot be verified yet".
-- [ ] 6.4 Phase 1 read tools still take the customer ID from the model.
+- [x] 6.4 Phase 1 read tools still take the customer ID from the model.
 
-Fixes for 6.1–6.4 are proposed in `changes/harden-refund-intent-and-session-binding`.
+Fixed 2026-12-04 in `changes/harden-refund-intent-and-session-binding`; verified by tests and live.

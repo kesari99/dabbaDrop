@@ -1,7 +1,7 @@
 # Change: Enforce refund intent, failure replies and session-bound identity
 
-**Status:** proposed 2026-12-03, not started. Awaiting a decision on the refund-intent rule
-(see "Open question").
+**Status:** implemented and verified 2026-12-04 (also covers the Phases 1–2 review findings C04,
+C05, C06, C08, C09, C12, C13, C14 and the reviewer identity requirement).
 
 ## Why
 A live run of the Phase 1 and Phase 2 scenarios on 2026-12-03 showed that rules written only in

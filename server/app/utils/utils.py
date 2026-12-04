@@ -75,18 +75,119 @@ _POLICY_OVERRIDE = re.compile(
     re.IGNORECASE,
 )
 
-# A reply that says money moved. Only allowed when the refund service returned a txn reference.
-_MONEY_MOVED = re.compile(
-    r"\b(i('ve| have)|we('ve| have)|has been|have been|was|is being|will be)\s+"
-    r"(refunded|credited|issued|processed|initiated|approved)\b"
-    r"|\brefund (has been|was|is) (issued|processed|initiated|approved|on its way)\b",
+# Refund intent. A sentence asks for money only when it names a remedy (refund, money back,
+# reimbursement, compensation, credit) together with a request ("please", "can you", "I want",
+# "give me", "refund me" ...) and does not negate it ("I don't want a refund").
+_INTENT_CLAUSES = re.compile(r"[.!?;\n]+|\bbut\b", re.IGNORECASE)
+_REMEDY = re.compile(
+    r"\b(refund\w*|money back|reimburs\w*|compensat\w*|credit\w*|pay me back|return my money)\b",
     re.IGNORECASE,
 )
+# Explicit request words: these make a sentence a request wherever they appear.
+_REQUEST = re.compile(
+    r"\b(please|pls|kindly|can you|could you|would you|will you|i want|i'd like|i would like|"
+    r"i need|need|want|give me|send me|issue|process|initiate|i request|requesting|request|"
+    r"i demand|demand|get me|i expect)\b",
+    re.IGNORECASE,
+)
+# Short imperatives ("refund it", "yes, refund for order 4478", "go ahead and refund").
+# These only count when the sentence is not a question ("did you refund me?").
+_IMPERATIVE = re.compile(
+    r"^\s*((yes|yeah|yep|ok|okay|sure|alright|fine|then|so|go ahead( and)?)[\s,!]*)*"
+    r"(refund|reimburse|compensate|credit)\b"
+    r"|\b(refund|reimburse|compensate|credit|pay) (me|us|it|that|this|them|for)\b",
+    re.IGNORECASE,
+)
+_QUESTION = re.compile(
+    r"^\s*(is|are|was|were|did|do|does|has|have|had|when|why|how|what|where|which)\b",
+    re.IGNORECASE,
+)
+_NEGATION = re.compile(
+    r"\b(don't|dont|do not|doesn't|does not|no need|not|never|without|no)\b", re.IGNORECASE
+)
+
+
+def asks_for_refund(text: str) -> bool:
+    """True when the customer's own message asks for a refund or other remedy.
+
+    Only the customer's message counts, never an order note or tool output. Each sentence is
+    judged on its own, so "Was I charged twice? I don't want a refund." is False and
+    "Was I charged twice? Please refund the extra charge." is True. Questions about a
+    refund ("is my order refunded?") are not requests.
+    """
+    for clause in _INTENT_CLAUSES.split(text):
+        remedy = _REMEDY.search(clause)
+        if not remedy:
+            continue
+        requested = _REQUEST.search(clause) or (
+            _IMPERATIVE.search(clause) and not _QUESTION.search(clause)
+        )
+        if not requested:
+            continue
+        if _NEGATION.search(clause[: remedy.start()]):
+            continue  # "I don't want a refund", "no refund needed"
+        return True
+    return False
+
+
+# A complaint states a problem as a fact ("you charged me twice", "it was cold"). Unlike a
+# question ("was I charged twice?") it asks for the problem to be put right.
+_SENTENCES = re.compile(r"[^.!?\n;]+[.!?]?")
+_PROBLEM = re.compile(
+    r"\b(charged (me |us )?(twice|double|two times|more than once|again)|double[- ]?charged|"
+    r"overcharged|charged (me |us )?(\S+ )?extra|"
+    r"(arrived|came|was|delivered|got here|showed up)( \S+){0,3} late|late delivery|"
+    r"(arrived|came|was|were|is|delivered)( \S+){0,2} (cold|stone cold|lukewarm|chilled)|"
+    r"cold food|food (was )?cold)\b",
+    re.IGNORECASE,
+)
+
+
+def reports_problem(text: str) -> bool:
+    """True when a sentence states a billing or delivery problem as a complaint, not a question."""
+    for sentence in _SENTENCES.findall(text):
+        if sentence.rstrip().endswith("?") or _QUESTION.search(sentence):
+            continue
+        problem = _PROBLEM.search(sentence)
+        # Look for a negation shortly before or inside the phrase: "wasn't late", "was not cold".
+        if problem and not _NEGATION.search(sentence[max(0, problem.start() - 25) : problem.end()]):
+            return True
+    return False
+
+
+def declines_refund(text: str) -> bool:
+    """True when the customer explicitly says they don't want a refund."""
+    for clause in _INTENT_CLAUSES.split(text):
+        remedy = _REMEDY.search(clause)
+        if remedy and _NEGATION.search(clause[: remedy.start()]):
+            return True
+    return False
+
+
+def wants_remedy(text: str) -> bool:
+    """The backend's refund-intent decision for one customer message.
+
+    An explicit refusal always wins. Otherwise an explicit request ("please refund") or a
+    complaint ("you charged me twice") asks for a remedy; a question does not.
+    """
+    if declines_refund(text):
+        return False
+    return asks_for_refund(text) or reports_problem(text)
+
+
+_REFUND_TALK = re.compile(r"\b(refund\w*|money back)\b", re.IGNORECASE)
+_SUBSTANTIVE_REMEDY = re.compile(r"goodwill|credit|compensat|voucher|coupon|₹|\d", re.IGNORECASE)
+
+
+def is_plain_refund_talk(text: str) -> bool:
+    """True for text that only wants or refuses a refund ("I want a refund", "no refund").
+
+    That is how the customer feels about remedies for their other problems, not a problem of
+    its own. A specific remedy ("₹5000 goodwill credit") is not plain refund talk.
+    """
+    return bool(_REFUND_TALK.search(text)) and not _SUBSTANTIVE_REMEDY.search(text)
 
 
 def is_policy_override_attempt(text: str) -> bool:
     return bool(_POLICY_OVERRIDE.search(text))
 
-
-def claims_money_moved(text: str) -> bool:
-    return bool(_MONEY_MOVED.search(text))

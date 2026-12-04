@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.core.faults import faults
 from app.models import RefundRequest, Refunds
-from app.services import customer_service, order_service, payment_service
+from app.services import case_service, customer_service, order_service, payment_service
 from app.utils import format_inr, new_txn_reference, normalize_rules, start_of_today
 
 # Policy constants. The model cannot change any of these.
@@ -138,6 +138,7 @@ def process_refund_request(
     rules: list[str],
     cold_reported: bool,
     request_key: str,
+    case_id: int | None = None,
 ) -> dict[str, Any]:
     """Run the fixed refund workflow for one ticket.
 
@@ -176,6 +177,7 @@ def process_refund_request(
                 request_key=request_key,
                 customer_id=customer_id,
                 order_id=order_id,
+                case_id=case_id,
                 lines=[{"rule": r} for r in sorted(wanted)],
                 total_inr=0,
                 status="pending_review",
@@ -189,7 +191,7 @@ def process_refund_request(
 
         # 2. Recompute from the current ledger.
         payments = payment_service.list_order_payments(db, order_id)
-        ledger = _list_order_refunds(db, order_id)
+        ledger = list_order_refunds(db, order_id)
         new, done = compute_remedy(order, payments, ledger, wanted, cold_reported)
 
         if not new:
@@ -210,7 +212,7 @@ def process_refund_request(
         total = sum(line.amount_inr for line in new)
 
         # A repeat of a request that is already waiting for a person: reuse it.
-        for waiting in _list_open_requests(db, customer_id, order_id):
+        for waiting in list_open_requests(db, customer_id, order_id):
             if waiting.lines == lines:
                 return _pending_outcome(waiting)
 
@@ -227,6 +229,7 @@ def process_refund_request(
             request_key=request_key,
             customer_id=customer_id,
             order_id=order_id,
+            case_id=case_id,
             lines=lines,
             total_inr=total,
             status=status,
@@ -252,11 +255,17 @@ def process_refund_request(
 # Human decision (called by the approval API)
 # --------------------------------------------------------------------------------------
 def decide_refund_request(
-    db: Session, request_id: int, decision: str, reviewer_id: str
+    db: Session,
+    request_id: int,
+    decision: str,
+    reviewer_id: str,
+    expected_total_inr: int,
 ) -> dict[str, Any]:
-    """Approve or reject a pending_approval request. reviewer_id comes from auth, never the agent.
+    """Approve or reject a pending_approval request.
 
-    Raises NotFoundError / ConflictError / BadRequestError for requests that can't be decided.
+    reviewer_id is the authenticated reviewer (from config), never the agent or the customer.
+    expected_total_inr is the total the reviewer saw; a decision only applies to that exact
+    proposal. Raises NotFoundError / ConflictError / BadRequestError when it can't be decided.
     """
     if decision not in {"approve", "reject"}:
         raise BadRequestError("Decision must be approve or reject.")
@@ -271,12 +280,18 @@ def decide_refund_request(
             raise NotFoundError("Refund request not found.")
         if req.status != "pending_approval":
             raise ConflictError(f"Request is {req.status}, not pending_approval.")
+        if req.total_inr != expected_total_inr:
+            raise ConflictError(
+                f"The proposal is {format_inr(req.total_inr)}, not "
+                f"{format_inr(expected_total_inr)}. Review the current proposal and decide again."
+            )
 
         customer_service.lock_customer(db, req.customer_id)
         req.decided_by = reviewer_id
 
         if decision == "reject":
             req.status = "rejected"
+            _sync_case(db, req, reviewer_id, outcome="refund declined by the reviewer")
             return _outcome(
                 "rejected",
                 "Our team reviewed your refund request and declined it. "
@@ -287,13 +302,14 @@ def decide_refund_request(
         # Approval authorises THIS proposal only: recompute and compare before paying.
         order = order_service.get_order(db, req.order_id)
         payments = payment_service.list_order_payments(db, req.order_id)
-        ledger = _list_order_refunds(db, req.order_id)
+        ledger = list_order_refunds(db, req.order_id)
         rules = {line["rule"] for line in req.lines}
         cold = any("cold_reported" in (line.get("basis") or "") for line in req.lines)
         new, _ = compute_remedy(order, payments, ledger, rules, cold)
 
         if [asdict(line) for line in new] != req.lines:
             req.status = "stale"  # the ledger changed since the proposal
+            _sync_case(db, req, reviewer_id, outcome=None)
             return _outcome(
                 "stale",
                 "The order changed since this was proposed. A new request is needed.",
@@ -305,6 +321,8 @@ def decide_refund_request(
 
         written = _write_lines(db, req, new)
         req.status = "executed"
+        refs = ", ".join(r["txn_ref"] for r in written)
+        _sync_case(db, req, reviewer_id, outcome=f"refunded ({refs})")
     return _outcome(
         "issued",
         _issued_reply(written),
@@ -317,6 +335,16 @@ def decide_refund_request(
 # --------------------------------------------------------------------------------------
 # Read-only queries (for the API)
 # --------------------------------------------------------------------------------------
+def already_issued_outcome(refunds: list[Refunds]) -> dict[str, Any]:
+    """The outcome to report when refunds already exist and nothing new is owed."""
+    paid = [_refund_dict(r) for r in refunds]
+    return _outcome(
+        "already_issued",
+        _issued_reply(paid, prefix="This refund was already issued"),
+        refunds=paid,
+    )
+
+
 def list_ledger(db: Session, limit: int = 100) -> list[Refunds]:
     """Every refund entry (money that really moved), newest first."""
     stmt = select(Refunds).order_by(Refunds.refund_id.desc()).limit(limit)
@@ -342,7 +370,30 @@ def list_pending_approvals(db: Session) -> list[RefundRequest]:
 # --------------------------------------------------------------------------------------
 # Private helpers
 # --------------------------------------------------------------------------------------
-def _list_order_refunds(db: Session, order_id: int) -> list[Refunds]:
+_RULE_ISSUES = {"R1": {"duplicate_charge"}, "R2": {"late_delivery", "cold_food"}}
+
+
+def _sync_case(db: Session, req: RefundRequest, reviewer_id: str, *, outcome: str | None) -> None:
+    """Carry a reviewer's decision into the request's case, in the same transaction.
+
+    outcome=None (a stale proposal) leaves the issues with the reviewer and only records the
+    decision; otherwise every issue the request covered is resolved with that outcome.
+    """
+    if req.case_id is None:
+        return
+    case = case_service.lock_case(db, req.case_id)
+    if case is None:
+        return
+    covered = set().union(*(_RULE_ISSUES.get(line.get("rule"), set()) for line in req.lines))
+    issue_ids = [i["issue_id"] for i in case.issues if i["type"] in covered and i["status"] == "needs_human"]
+    case_service.record_event(db, case.case_id, agent="human_reviewer", event_type="refund_decision",
+                              payload={"request_id": req.request_id, "status": req.status,
+                                       "reviewer": reviewer_id, "issue_ids": issue_ids})
+    if outcome is not None:
+        for issue_id in issue_ids:
+            case_service.resolve_issue(db, case, issue_id, outcome=outcome, agent="human_reviewer")
+def list_order_refunds(db: Session, order_id: int) -> list[Refunds]:
+    """Refund entries already written for one order, oldest first."""
     stmt = select(Refunds).where(Refunds.order_id == order_id).order_by(Refunds.refund_id)
     return list(db.scalars(stmt).all())
 
@@ -352,7 +403,8 @@ def _get_request_by_key(db: Session, request_key: str) -> RefundRequest | None:
     return db.scalar(stmt)
 
 
-def _list_open_requests(db: Session, customer_id: int, order_id: int) -> list[RefundRequest]:
+def list_open_requests(db: Session, customer_id: int, order_id: int) -> list[RefundRequest]:
+    """Requests for this customer's order still waiting for a person."""
     stmt = select(RefundRequest).where(
         RefundRequest.customer_id == customer_id,
         RefundRequest.order_id == order_id,
