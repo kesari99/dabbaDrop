@@ -90,11 +90,64 @@ def test_billing_only_ticket_goes_straight_to_billing():
     assert [x.amount_inr for x in r["refunds"]] == [340]
 
 
+@pytest.mark.parametrize("message", [
+    "Was I charged twice for order #4471? I don\u2019t want a refund.",
+    "You charged me twice for order #4471. Has the extra \u20b9340 already been refunded?",
+])
+def test_refusal_or_status_question_pays_nothing_even_when_billing_submits(message):
+    r = chat(message, [
+        call("record_issues", order_id=4471, issues=issues(("duplicate_charge", "charged twice"))),
+        call("billing_specialist", issue_ids=["I1"]), ("text", "done")])
+    assert counts() == (0, 0)
+    assert [t.status for t in r["trace"] if t.tool_name == "submit_case_refund"] == ["not_requested"]
+    assert "second ₹340 charge" in r["content"]
+
+
 def test_inquiry_investigates_and_pays_nothing():
     r = chat("Was I charged twice for order #4471?", [
         call("record_issues", order_id=4471, issues=issues(("duplicate_charge", "charged twice"))),
         call("billing_specialist", issue_ids=["I1"]), ("text", "done")])
     assert counts() == (0, 0) and "second ₹340 charge" in r["content"] and "haven't issued a refund" in r["content"]
+
+
+# --- repeat complaints in a new case (follow-up review, Phase 3) ----------------------
+def record_counts():
+    from sqlalchemy import func, select
+    from app.models import Case, CaseEvent, RefundRequest, Refunds
+    with dbs.SessionLocal() as db:
+        n = lambda model, *where: db.scalar(select(func.count()).select_from(model).where(*where))  # noqa: E731
+        return {"cases": n(Case), "refund_requests": n(RefundRequest), "refunds": n(Refunds),
+                "cold_reports": n(CaseEvent, CaseEvent.event_type == "quality_report")}
+
+
+def test_same_complaint_in_a_new_case_shows_the_original_refunds_and_reuses_the_cold_report():
+    first = full_ticket()
+    original = {x.rule: x.txn_ref for x in first["refunds"]}
+    before = record_counts()
+    again = full_ticket()  # no case_id: a new case
+    after = record_counts()
+    assert again["case_id"] != first["case_id"]
+    assert after == {**before, "cases": before["cases"] + 1}  # nothing paid, no second cold report
+    assert (f"₹340 under R1 (ref {original['R1']})" in again["content"]
+            and f"₹68 under R2 (ref {original['R2']})" in again["content"]
+            and "₹408 in total" in again["content"] and "Nothing new has been refunded" in again["content"])
+    cold = next(i for i in again["case"].issues if i.type == "cold_food")
+    assert cold.customer_report == "it was cold" and cold.evidence_refs == [f"report:case:{first['case_id']}/I2"]
+    assert any(t == "quality_report_reused" for _, t, _ in events(again["case_id"]))
+
+
+def test_340_refunded_on_an_earlier_ticket_then_the_mixed_complaint_pays_only_68():
+    chat("You charged me twice for order #4471.", [
+        call("record_issues", order_id=4471, issues=issues(("duplicate_charge", "You charged me twice"))),
+        call("billing_specialist", issue_ids=["I1"]), ("text", "done")])
+    earlier_r1 = ledger()[0][2]
+    before = record_counts()
+    r = full_ticket()
+    after = record_counts()
+    assert after["refunds"] == before["refunds"] + 1 and [x.amount_inr for x in r["refunds"]] == [68]
+    assert f"₹340 under R1 (ref {earlier_r1})" in r["content"] and "₹68 under our late-or-cold policy" in r["content"]
+    dup = next(i for i in r["case"].issues if i.type == "duplicate_charge")
+    assert dup.outcome == f"already refunded on an earlier ticket ({earlier_r1})"
 
 
 # --- guardrails on the front desk's decisions --------------------------------------

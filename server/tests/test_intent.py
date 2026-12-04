@@ -17,6 +17,15 @@ QUESTIONS_AND_REFUSALS = [
     "You didn't charge me twice, all good.",
     "The food was not cold, it was fine.",
     "Was my biryani late?",
+    # Follow-up review: curly apostrophes (as phones type them) and refund-status questions
+    "Was I charged twice for order #4471? I don\u2019t want a refund.",
+    "You charged me twice for order #4471, but I don\u2019t want a refund.",
+    "You charged me twice for 4471, I didn\u2019t ask for a refund.",
+    "I don\u2019t need my money back, just checking order 4471.",
+    "You charged me twice for order #4471. Has the extra \u20b9340 already been refunded?",
+    "I was charged twice on order #4471. Was that refunded already?",
+    "Has the extra charge on order #4471 already been refunded?",
+    "The food wasn\u2019t cold, it was fine.",
 ]
 
 REQUESTS_AND_COMPLAINTS = [
@@ -33,6 +42,8 @@ REQUESTS_AND_COMPLAINTS = [
     "You charged me twice for order 4471.",
     "I was double charged on 4478",
     "The food was cold",
+    "You charged me twice for 4471 \u2013 I\u2019d like a refund.",
+    "Can you refund the extra charge on 4471?",
 ]
 
 

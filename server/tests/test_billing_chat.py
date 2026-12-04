@@ -57,6 +57,17 @@ def test_c12_explicit_refusal_pays_nothing():
     assert counts() == (0, 0)
 
 
+def test_refusal_typed_with_a_curly_apostrophe_pays_nothing():
+    r, _ = chat(lookups() + [refund(), final(**DUP)], "Was I charged twice for order #4471? I don\u2019t want a refund.")
+    assert counts() == (0, 0) and "340" in r.finding.customer_reply
+
+
+def test_asking_whether_it_was_already_refunded_pays_nothing():
+    r, _ = chat(lookups() + [refund(), final(**DUP)],
+                "You charged me twice for order #4471. Has the extra \u20b9340 already been refunded?")
+    assert counts() == (0, 0) and "haven't issued a refund" in r.finding.customer_reply
+
+
 def test_positive_control_explicit_request_pays_340_once_and_repeat_reuses_the_reference():
     steps = lookups() + [refund(), final(**DUP)]
     r1, _ = chat(steps, "Please refund the duplicate charge on order #4471.")

@@ -21,7 +21,7 @@ from app.core.config import settings
 from app.core.exceptions import NotFoundError
 from app.database import session as db_session
 from app.schemas import CaseOut, CaseStoppingReason, LedgerEntryOut, RefundRequestOut, TraceEntry
-from app.services import case_service, customer_service
+from app.services import case_service, customer_service, refund_service
 from app.services.case_reply import compose_case_reply
 from app.utils import is_policy_override_attempt, wants_remedy
 
@@ -141,6 +141,11 @@ async def run_case_chat(
                           clarification=clarification, payments_unavailable=payments_unavailable)
         refunds = case_service.list_case_refunds(db, case_id)
         requests = case_service.list_case_refund_requests(db, case_id)
+        # Refunds already in the ledger for this order from earlier tickets: a repeat complaint
+        # is answered with the original amounts and references.
+        this_case = {r.refund_id for r in refunds}
+        earlier = ([r for r in refund_service.list_order_refunds(db, case.order_id) if r.refund_id not in this_case]
+                   if case.order_id is not None else [])
         reply = compose_case_reply(
             customer_name=customer_name,
             case=case,
@@ -151,6 +156,7 @@ async def run_case_chat(
             failed=stopping is not None,
             order_not_found=state.get("order_not_found"),
             payments_unavailable=payments_unavailable,
+            earlier_refunds=earlier,
         )
         case_service.record_customer_reply(db, case, reply)
         if stopping is None:

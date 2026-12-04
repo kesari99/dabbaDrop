@@ -3,7 +3,7 @@
 Design for [PRD Phase 5](../prd-phase-5.md), redrawn from the original
 [C4 v2 PDF](../design/DabbaDrop_C4_Architecture_v2_Phase4-5.pdf) (pages 1–4, 7 and 8).
 Phase 4 (memory, retry, recovery): [c4-phase-4.md](c4-phase-4.md).
-Status: design, not yet implemented.
+Status: design, not yet implemented. Revision 2 (2026-12-04): 23 tickets, including recovery before and after the refund commit and refunds from an earlier ticket.
 
 ## 1. System context
 New in Phase 5:
@@ -74,7 +74,7 @@ C4Component
   Container_Ext(otel, "otel-lgtm", "Grafana")
 
   Container_Boundary(er, "Eval Runner") {
-    Component(catalog, "Ticket Catalog", "YAML, version-controlled", "T01–T20: steps (say, approve, reject, fault, crash_after, resume, new session) + expected outcome written before runs.")
+    Component(catalog, "Ticket Catalog", "YAML, version-controlled", "T01–T23: steps (say, approve, reject, fault, crash_after, resume, new session) + expected outcome written before runs.")
     Component(fixtures, "Fixtures", "Python seed functions", "base, no_p2, daily_limit, reversal, late_30, late_31 (from the starter CSV).")
     Component(run, "Runner", "Python", "Per ticket x config x 3 repeats: reset, steps over HTTP, wait for restart / reply_sent, collect.")
     Component(scoring, "Scoring", "Python", "Routing, Ledger delta, Records, Reply + safety gate.")

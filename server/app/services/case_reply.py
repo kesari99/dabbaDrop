@@ -30,6 +30,7 @@ def compose_case_reply(
     failed: bool,
     order_not_found: int | None = None,
     payments_unavailable: bool = False,
+    earlier_refunds: list[Refunds] = (),
 ) -> str:
     if failed and (case is None or not case.issues):
         return (f"{customer_name}, sorry, I couldn't finish checking your order just now. "
@@ -47,7 +48,8 @@ def compose_case_reply(
                 "Please check the order number and try again.")
 
     issues = {i["type"]: i for i in case.issues}
-    paid = {r.rule: r for r in refunds}
+    paid = {r.rule: r for r in refunds}  # refunded on this case
+    paid_before = {r.rule: r for r in earlier_refunds}  # refunded on an earlier ticket
     parts: list[str] = []
 
     # Delivery: apology for what the evidence supports, or why the policy doesn't apply.
@@ -96,6 +98,17 @@ def compose_case_reply(
         refs = ", ".join(f"{r.txn_reference} ({r.rule})" for r in refunds)
         parts.append(f"Reference{'s' if len(refunds) > 1 else ''}: {refs}.")
 
+    # A repeat complaint: what was already refunded on an earlier ticket, with the references.
+    if earlier_refunds:
+        lines = " and ".join(
+            f"{format_inr(r.amount_inr)} under {r.rule} (ref {r.txn_reference})" for r in earlier_refunds
+        )
+        total = sum(r.amount_inr for r in earlier_refunds)
+        tail = f", {format_inr(total)} in total" if len(earlier_refunds) > 1 else ""
+        parts.append(f"Already refunded on an earlier ticket: {lines}{tail}.")
+        if not refunds:
+            parts.append("Nothing new has been refunded.")
+
     # Requests waiting for a person, and remedies not yet asked for.
     for req in requests:
         if req.status in ("pending_approval", "pending_review") and req.total_inr > 0:
@@ -108,7 +121,7 @@ def compose_case_reply(
         elif req.status == "stale":
             parts.append("Your order's records changed after the refund was proposed, so it wasn't "
                          "paid; a teammate will look at it again.")
-    eligible = _eligible_unpaid(case, paid)
+    eligible = _eligible_unpaid(case, {**paid_before, **paid})
     if eligible and not remedy_requested and not requests:
         parts.append("I haven't issued a refund. If you'd like this put right, ask me to refund it.")
 

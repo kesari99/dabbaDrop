@@ -72,6 +72,7 @@ def get_billing_record(tool_context: ToolContext) -> dict:
                         "net_paid_inr": charged - reversed_,
                         "extra_charge_inr": extra,
                         "already_refunded_r1_inr": r1_refunded,
+                        "already_refunded_r1_refs": [r.txn_reference for r in prior if r.rule == "R1"],
                     },
                     evidence_refs=evidence,
                     recommendation="R1" if extra > r1_refunded else "none",
@@ -188,6 +189,9 @@ def _build_ticket(case) -> dict[str, Any]:
             if rec == "R1":
                 rules.add("R1")
                 covered.append(issue["issue_id"])
+            elif finding.get("extra_charge_inr", 0) > 0 and finding.get("already_refunded_r1_refs"):
+                refs = ", ".join(finding["already_refunded_r1_refs"])
+                not_eligible.append((issue["issue_id"], f"already refunded on an earlier ticket ({refs})"))
             else:
                 not_eligible.append((issue["issue_id"], "no extra charge to refund"))
         elif issue["type"] == "late_delivery":

@@ -215,6 +215,34 @@ def record_quality_report(
     return issue
 
 
+def find_order_quality_report(
+    db: Session, *, customer_id: int, order_id: int, exclude_case_id: int
+) -> dict[str, Any] | None:
+    """A cold-food report this customer already made about this order on an earlier case."""
+    stmt = (
+        select(Case)
+        .where(Case.customer_id == customer_id, Case.order_id == order_id, Case.case_id != exclude_case_id)
+        .order_by(Case.case_id)
+    )
+    for earlier in db.scalars(stmt).all():
+        for issue in earlier.issues:
+            if issue["type"] == "cold_food" and issue.get("customer_report"):
+                return {"case_id": earlier.case_id, "issue_id": issue["issue_id"],
+                        "report": issue["customer_report"]}
+    return None
+
+
+def reuse_quality_report(
+    db: Session, case: Case, issue_id: str, existing: dict[str, Any], *, agent: str = "delivery_specialist"
+) -> dict[str, Any]:
+    """Link an issue to a report already on record instead of recording a second one."""
+    source = f"case:{existing['case_id']}/{existing['issue_id']}"
+    issue = _update_issue(case, issue_id, customer_report=existing["report"])
+    record_event(db, case.case_id, agent=agent, event_type="quality_report_reused",
+                 payload={"issue_id": issue_id, "report": existing["report"], "reused_from": source})
+    return issue
+
+
 def record_finding(
     db: Session,
     case: Case,
@@ -299,7 +327,9 @@ def record_refund_result(
     for issue_id in issue_ids:
         if status in {"issued", "already_issued"}:
             refs = ", ".join(r["txn_ref"] for r in result.get("refunds", []))
-            _update_issue(case, issue_id, status="resolved", outcome=f"refunded ({refs})")
+            outcome = (f"refunded ({refs})" if status == "issued"
+                       else f"already refunded on an earlier ticket ({refs})")
+            _update_issue(case, issue_id, status="resolved", outcome=outcome)
         elif status in {"pending_approval", "pending_review", "needs_human"}:
             _update_issue(case, issue_id, status="needs_human", assigned_to="human_reviewer",
                           outcome=f"refund {status}")

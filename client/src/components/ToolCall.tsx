@@ -125,6 +125,16 @@ function ResultView({ call }: { call: ToolTrace }) {
     )
   }
 
+  if (tool === 'record_food_quality_report' && ['already_recorded', 'reused'].includes(call.status)) {
+    const from = result.reused_from ? ` (from ${String(result.reused_from)})` : ''
+    return (
+      <p className="text-xs">
+        Report already on record{from}
+        {result.report ? `: "${String(result.report)}"` : ''} · recommends {String(result.recommendation)}
+      </p>
+    )
+  }
+
   if (!['success', 'recorded'].includes(call.status)) {
     return <p className="text-muted-foreground">{String(result.message ?? 'No details returned.')}</p>
   }

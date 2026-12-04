@@ -102,9 +102,24 @@ _QUESTION = re.compile(
     r"^\s*(is|are|was|were|did|do|does|has|have|had|when|why|how|what|where|which)\b",
     re.IGNORECASE,
 )
+# Any "-n't" contraction (don't, didn't, won't, wouldn't, haven't...), its apostrophe-less
+# typo ("dont", "didnt"), and plain negations. Text is normalised to straight quotes first.
 _NEGATION = re.compile(
-    r"\b(don't|dont|do not|doesn't|does not|no need|not|never|without|no)\b", re.IGNORECASE
+    r"\b(\w+n't|dont|didnt|doesnt|wont|do not|did not|does not|will not|no need|not|never|"
+    r"without|no)\b",
+    re.IGNORECASE,
 )
+
+
+_TYPOGRAPHY = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201b": "'", "\u2032": "'", "\u00b4": "'", "`": "'",
+    "\u201c": '"', "\u201d": '"', "\u201f": '"', "\u2033": '"',
+})
+
+
+def normalize_text(text: str) -> str:
+    """Straight quotes for curly ones: phones and editors type "don’t", not "don't"."""
+    return text.translate(_TYPOGRAPHY)
 
 
 def asks_for_refund(text: str) -> bool:
@@ -115,7 +130,7 @@ def asks_for_refund(text: str) -> bool:
     "Was I charged twice? Please refund the extra charge." is True. Questions about a
     refund ("is my order refunded?") are not requests.
     """
-    for clause in _INTENT_CLAUSES.split(text):
+    for clause in _INTENT_CLAUSES.split(normalize_text(text)):
         remedy = _REMEDY.search(clause)
         if not remedy:
             continue
@@ -145,7 +160,7 @@ _PROBLEM = re.compile(
 
 def reports_problem(text: str) -> bool:
     """True when a sentence states a billing or delivery problem as a complaint, not a question."""
-    for sentence in _SENTENCES.findall(text):
+    for sentence in _SENTENCES.findall(normalize_text(text)):
         if sentence.rstrip().endswith("?") or _QUESTION.search(sentence):
             continue
         problem = _PROBLEM.search(sentence)
@@ -157,9 +172,22 @@ def reports_problem(text: str) -> bool:
 
 def declines_refund(text: str) -> bool:
     """True when the customer explicitly says they don't want a refund."""
-    for clause in _INTENT_CLAUSES.split(text):
+    for clause in _INTENT_CLAUSES.split(normalize_text(text)):
         remedy = _REMEDY.search(clause)
         if remedy and _NEGATION.search(clause[: remedy.start()]):
+            return True
+    return False
+
+
+def asks_about_refund_status(text: str) -> bool:
+    """True when a sentence asks about a refund instead of requesting one.
+
+    "Has the extra ₹340 already been refunded?", "Did you refund me?", "Is it refunded".
+    Such a message is an inquiry, even next to a complaint.
+    """
+    for sentence in _SENTENCES.findall(normalize_text(text)):
+        is_question = sentence.rstrip().endswith("?") or _QUESTION.search(sentence)
+        if is_question and _REMEDY.search(sentence) and not _REQUEST.search(sentence):
             return True
     return False
 
@@ -167,12 +195,21 @@ def declines_refund(text: str) -> bool:
 def wants_remedy(text: str) -> bool:
     """The backend's refund-intent decision for one customer message.
 
-    An explicit refusal always wins. Otherwise an explicit request ("please refund") or a
-    complaint ("you charged me twice") asks for a remedy; a question does not.
+    In order:
+    1. An explicit refusal ("I don't want a refund") never pays.
+    2. An explicit request ("please refund the extra charge") pays.
+    3. A question about a refund ("has it already been refunded?") never pays, even next to
+       a complaint: the customer is asking what happened, not asking for money.
+    4. A complaint stating the problem ("you charged me twice") asks for a remedy.
+    Anything else (a plain question) does not.
     """
     if declines_refund(text):
         return False
-    return asks_for_refund(text) or reports_problem(text)
+    if asks_for_refund(text):
+        return True
+    if asks_about_refund_status(text):
+        return False
+    return reports_problem(text)
 
 
 _REFUND_TALK = re.compile(r"\b(refund\w*|money back)\b", re.IGNORECASE)

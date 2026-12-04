@@ -3,7 +3,7 @@
 Design for [PRD Phase 4](../prd-phase-4.md), redrawn from the original
 [C4 v2 PDF](../design/DabbaDrop_C4_Architecture_v2_Phase4-5.pdf) (pages 1–3, 5, 6 and 8).
 Phases 1–3 as built: [c4.md](c4.md). Phase 5 (evaluation, tracing): [c4-phase-5.md](c4-phase-5.md).
-Status: design, not yet implemented.
+Status: design, not yet implemented. Revision 2 (2026-12-04): a ticket's refund lines commit together; recovery is shown before and after that commit.
 
 ## 1. System context
 New in Phase 4: the separately owned Customer Profile Service, reached only through MCP.
@@ -42,7 +42,7 @@ C4Container
 
   System_Boundary(sys, "DabbaDrop Support System") {
     Container(web, "React Web App", "React, Vite", "Chat, sign-in + fixture picker, debug panel, reviewer screen.")
-    Container(api, "Backend API", "Python, FastAPI, Google ADK", "Front Desk + specialists, retry wrapper, refund workflow (per-line commits), resume service + startup sweep, approval API, eval-only admin API (APP_ENV=eval).")
+    Container(api, "Backend API", "Python, FastAPI, Google ADK", "Front Desk + specialists, retry wrapper, refund workflow (plan, then one commit per ticket), resume service + startup sweep, approval API, eval-only admin API (APP_ENV=eval).")
     ContainerDb(db, "Business Database", "PostgreSQL", "customers, orders, payments, cases (+current_step, reply_sent), case_events, refund_requests (+executing), refunds, ADK session tables (DatabaseSessionService).")
   }
 
@@ -84,8 +84,8 @@ C4Component
     Component(billing, "Billing Specialist", "single-turn sub-agent", "Charges, reversals, prior refunds. Submits one request.")
     Component(mcpclient, "Profile MCP Client", "mcp client", "Mints an HMAC token {customer_id, exp} per session. list_tools + call_tool.")
     Component(retry, "Retry Wrapper", "Python", "3 attempts, backoff + jitter, transient only. not_found / denied / policy: no retry. Exhausted: unknowns on the case, human owner.")
-    Component(workflow, "Refund Workflow", "Deterministic Python", "Gates for the whole ticket, then executing (slots reserved), then one idempotent commit per line. Only writer of refunds.")
-    Component(recovery, "Recovery Service", "Python", "Resume endpoint + startup sweep of executing requests. Skip lines already in the ledger, re-check the rest, summary from the ledger, reply_sent.")
+    Component(workflow, "Refund Workflow", "Deterministic Python", "Plan: gates for the whole ticket, request executing, slots reserved. Pay: all lines in one transaction, request executed. Only writer of refunds.")
+    Component(recovery, "Recovery Service", "Python", "Resume endpoint + startup sweep. executing: re-check every planned line, commit them together. executed but reply_sent false: pay nothing, send the summary.")
     Component(approval, "Approval Service", "Python", "Re-validates the exact request. Approve moves it to executing, reject writes no rows.")
     Component(faults, "Fault Injector", "Python, eval only", "fail_once / fail_always per tool. X-Eval-Crash-After hook.")
     Component(repos, "Repositories", "SQLAlchemy", "Ownership-filtered queries. FOR UPDATE on customer + request.")
@@ -108,20 +108,20 @@ C4Component
   Rel(mcpclient, mcp, "MCP / HTTP")
   Rel(faults, retry, "inject")
   Rel(approval, workflow, "execute approved")
-  Rel(recovery, workflow, "remaining lines")
+  Rel(recovery, workflow, "planned lines")
   Rel(retry, repos, "reads")
-  Rel(workflow, repos, "per-line commits")
+  Rel(workflow, repos, "one commit per ticket")
   Rel(repos, db, "SQL")
 ```
 
 **Authority**
 - **Front Desk:** issues, delegation, profile tools, human handoff and the one reply. It has no refund tool.
 - **Specialists:** read through the Retry Wrapper. Billing submits one request.
-- **Refund Workflow:** the only ledger writer. It decides for the whole ticket, then commits per line.
-- **Recovery Service:** code only. It re-checks each remaining line and builds the summary from the ledger.
+- **Refund Workflow:** the only ledger writer. It plans the whole ticket, then commits all its lines in one transaction.
+- **Recovery Service:** code only. It re-checks every planned line before the single commit, and builds the summary from the ledger.
 
 ## Refund request lifecycle
-Money moves only from `executing`, one ledger line at a time.
+Money moves only from `executing`, and all of a ticket's lines commit in one transaction.
 
 ```mermaid
 stateDiagram-v2
@@ -129,22 +129,31 @@ stateDiagram-v2
   state gates <<choice>>
   gates --> pending_approval : total over 500
   gates --> pending_review : daily slots exhausted
-  gates --> executing : eligible, slots reserved
+  gates --> executing : eligible, lines planned, slots reserved
   pending_approval --> rejected : reject, 0 refund rows
   pending_approval --> stale : proposal changed
   pending_approval --> executing : approve and re-validate
   pending_approval --> pending_review : approve but daily limit now exceeded
-  executing --> executing : crash, resume skips lines already in the ledger
-  executing --> executed : all lines committed
-  executing --> pending_review : line fails re-check or permanent error, human owner
+  executing --> executing : crash before the commit, resume re-checks every planned line
+  executing --> executed : one transaction writes every line
+  executing --> pending_review : a line fails its re-check, nothing paid, human owner
+  executed --> reply_sent : summary from the ledger, sent once
   rejected --> [*]
   stale --> [*]
-  executed --> [*]
+  reply_sent --> [*]
   pending_review --> [*]
 ```
 
-## 4. Dynamic view: recovery after a lost reply (T18, pattern 10)
-A write succeeds but the reply is lost. #4471 resumes to ₹408 once.
+| Checkpoint | Committed | Crash here leaves | Resume |
+|---|---|---|---|
+| 1. Plan | Request `executing`, planned lines, reserved slots | 0 ledger rows | Re-check every planned line, then commit them together |
+| 2. Pay | All ledger rows + request `executed` (one transaction) | 2 ledger rows, `reply_sent = false` | Pay nothing, send the summary |
+| 3. Reply | `reply_sent = true` | Nothing to do | Nothing |
+
+## 4. Dynamic view: recovery (pattern 10)
+The ₹340 and ₹68 lines commit together. A crash can happen **before** that commit (nothing paid) or **after** it (paid, reply not sent). There is no half-paid state in between.
+
+### 4a. Crash before the commit (T18)
 
 ```mermaid
 sequenceDiagram
@@ -159,20 +168,70 @@ sequenceDiagram
 
   H->>FD: Late, cold and charged twice (#4471)
   FD->>W: submit R1 + R2
-  W->>RQ: gates pass (₹408 within 500, slots 2 of 3), request to executing, 2 lines planned
-  W->>L: commit 4471:R1:2, TXN-A
-  W-->>P: CRASH os._exit(1), reply never sent
+  W->>RQ: gates pass (₹408 within 500, 2 of 3 slots), request executing, lines 4471:R1:2 ₹340 and 4471:R2 ₹68 planned
+  W-->>P: CRASH os._exit(1) before the ledger commit
+  Note over RQ,L: Before resume: request executing, 0 refund rows, reply not sent
   P->>R: restart, startup sweep finds the request still executing
-  R->>L: R1 idem_key found, skip
-  R->>L: R2 missing, re-check same key and amount, commit 4471:R2, TXN-B
-  R->>RQ: request executed, case resolved, reply_sent true
+  R->>L: re-check both planned lines with compute_remedy (same keys and amounts)
+  R->>L: ONE transaction writes 4471:R1:2 (TXN-A) and 4471:R2 (TXN-B), request executed
+  Note over RQ,L: After the commit: 2 refund rows, request executed
+  R->>RQ: case resolved, reply_sent true
   R-->>H: ONE summary from the ledger, ₹340 (TXN-A) + ₹68 (TXN-B) = ₹408
 ```
 
+### 4b. Crash after the commit, before the reply (T21)
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor H as Harry
+  participant W as Refund Workflow
+  participant RQ as refund_requests + cases
+  participant L as refunds (ledger)
+  participant P as Backend process
+  participant R as Recovery Service
+
+  W->>RQ: plan, request executing
+  W->>L: ONE transaction writes ₹340 (TXN-A) and ₹68 (TXN-B), request executed
+  W-->>P: CRASH os._exit(1) after the commit, reply never sent
+  Note over RQ,L: Before resume: 2 refund rows, request executed, reply_sent false
+  P->>R: restart, startup sweep finds a case with reply_sent false
+  R->>L: both idem_keys already in the ledger, pay nothing
+  R->>RQ: case resolved, reply_sent true
+  Note over RQ,L: After resume: still 2 refund rows
+  R-->>H: ONE summary from the ledger, ₹408 with TXN-A and TXN-B
+```
+
+### 4c. ₹340 refunded on an earlier ticket (T22, T23)
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor H as Harry
+  participant FD as Front Desk + specialists
+  participant W as Refund Workflow
+  participant L as refunds (ledger)
+  participant R as Recovery Service
+
+  H->>FD: Earlier ticket, "You charged me twice for order #4471"
+  FD->>W: submit R1
+  W->>L: commit 4471:R1:2 ₹340 (TXN-A)
+  H->>FD: New case, late, cold and charged twice (#4471)
+  FD->>W: submit R1 + R2
+  W->>L: 4471:R1:2 already in the ledger, plan only 4471:R2 ₹68
+  alt no crash (T22)
+    W->>L: ONE transaction writes 4471:R2 ₹68 (TXN-B)
+  else crash before the commit (T23)
+    W-->>R: CRASH, restart, sweep finds the request executing with one planned line
+    R->>L: re-check 4471:R2, commit ₹68 (TXN-B), R1 not repeated
+  end
+  FD-->>H: ONE reply, ₹68 refunded now (TXN-B), ₹340 already refunded earlier (TXN-A)
+```
+
 **Resume rules**
-- **Already paid:** if the line's `idem_key` is in the ledger, skip it and reuse its `txn_ref`.
-- **Missing:** re-run `compute_remedy`, and pay only if the key and amount are the same.
-- **Anything else:** `pending_review`, with a human owner.
+- **Request `executing` (before the commit):** re-check every planned line with `compute_remedy`. If all match (same keys and amounts), commit them together. If any doesn't, pay nothing and send the ticket to `pending_review` with a human owner.
+- **Request `executed`, `reply_sent = false` (after the commit):** pay nothing, and send the summary.
+- **Lines already in the ledger from an earlier ticket:** never planned again. The reply quotes their amounts and references.
 - **One summary:** built from ledger rows. `reply_sent` prevents a second reply.
 
 ## 5. Dynamic view: retry and fallback (T15, T16, T17, pattern 4)
@@ -240,8 +299,9 @@ sequenceDiagram
 |---|---|---|
 | What did the customer say, what are we working on? | ADK session (`DatabaseSessionService`): history, `case_id`, case facts | — |
 | Where is the case? | `cases.status`, `current_step`, `reply_sent`, issue owners | Session state |
-| What money still needs to move? | `refund_requests` in `executing` + its `lines` | The LLM's last message |
-| Did money move? | `refunds` row with that `idem_key` and `txn_ref` | Request status, session state |
+| What money still needs to move? | `refund_requests` in `executing` + its planned `lines` (none are in the ledger yet) | The LLM's last message |
+| Was the customer told? | `cases.reply_sent` | The LLM's last message |
+| Did money move? | `refunds` rows with those `idem_key`s and `txn_ref`s (a ticket's rows are all present or all absent) | Request status, session state |
 | What preference did the customer state? | Profile service (via MCP) | ADK `user:` state, chat history |
 
 **Production follow-ups (documented, not built):**

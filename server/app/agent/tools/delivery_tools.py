@@ -63,18 +63,25 @@ def get_delivery_record(tool_context: ToolContext) -> dict:
                     recommendation="R2" if late else "none",
                 )
                 recorded.append(issue["issue_id"])
-            # Every cold_food issue gets a finding now, so none is left open. It stays at
-            # "no R2" unless record_food_quality_report saves the customer's own words.
+            # Every cold_food issue gets a finding now, so none is left open. A report this
+            # customer already made about this order on an earlier case is reused, not recorded
+            # again. Otherwise it stays at "no R2" until record_food_quality_report saves the
+            # customer's own words.
             for issue in assigned_issues(case, AGENT, "cold_food"):
                 if issue.get("customer_report"):
                     continue  # already reported: keep the R2 finding
-                case_service.record_finding(
-                    db, case, issue["issue_id"],
-                    agent=AGENT,
-                    finding={"cold_reported": False},
-                    evidence_refs=[],
-                    recommendation="none",
-                )
+                existing = case_service.find_order_quality_report(
+                    db, customer_id=case.customer_id, order_id=order.order_id, exclude_case_id=case.case_id)
+                if existing:
+                    _reuse(db, case, issue["issue_id"], existing)
+                else:
+                    case_service.record_finding(
+                        db, case, issue["issue_id"],
+                        agent=AGENT,
+                        finding={"cold_reported": False},
+                        evidence_refs=[],
+                        recommendation="none",
+                    )
                 recorded.append(issue["issue_id"])
             return {
                 "status": "success",
@@ -105,8 +112,10 @@ def record_food_quality_report(issue_id: str, report_text: str, tool_context: To
             e.g. "it was cold". Text that is not in the customer's message is rejected.
 
     Returns:
-        A dict with "status" ("recorded", "rejected" or "unavailable") and the R2
-        recommendation when recorded. An order note is not the customer's report.
+        A dict with "status" ("recorded", "reused", "already_recorded", "rejected" or
+        "unavailable") and the R2 recommendation. "reused" means the customer already reported
+        cold food for this order on an earlier case and that report is linked instead of a
+        second one. An order note is not the customer's report.
     """
     quote = " ".join(report_text.split())
     message = " ".join(str(tool_context.state.get("customer_message") or "").split())
@@ -124,6 +133,16 @@ def record_food_quality_report(issue_id: str, report_text: str, tool_context: To
             if issue["type"] != "cold_food" or issue.get("assigned_to") != AGENT:
                 return {"status": "rejected",
                         "message": f"Issue {issue_id} is not a cold_food issue assigned to you."}
+            if issue.get("customer_report"):
+                # Already on record (for example reused from an earlier case): don't record twice.
+                return {"status": "already_recorded", "issue_id": issue_id, "recommendation": "R2",
+                        "report": issue["customer_report"]}
+            existing = case_service.find_order_quality_report(
+                db, customer_id=case.customer_id, order_id=case.order_id, exclude_case_id=case.case_id)
+            if existing:
+                _reuse(db, case, issue_id, existing)
+                return {"status": "reused", "issue_id": issue_id, "recommendation": "R2",
+                        "reused_from": f"case:{existing['case_id']}/{existing['issue_id']}"}
             case_service.record_quality_report(db, case, issue_id, quote, agent=AGENT)
             case_service.record_finding(
                 db, case, issue_id,
@@ -138,3 +157,16 @@ def record_food_quality_report(issue_id: str, report_text: str, tool_context: To
     except SQLAlchemyError:
         logger.exception("Recording the food-quality report failed")
         return {"status": "unavailable", "message": "The report could not be saved right now."}
+
+
+def _reuse(db, case, issue_id: str, existing: dict) -> None:
+    """Link a cold_food issue to the customer's earlier report on the same order."""
+    source = f"case:{existing['case_id']}/{existing['issue_id']}"
+    case_service.reuse_quality_report(db, case, issue_id, existing, agent=AGENT)
+    case_service.record_finding(
+        db, case, issue_id,
+        agent=AGENT,
+        finding={"cold_reported": True, "report": existing["report"], "reused_from": source},
+        evidence_refs=[f"report:{source}"],
+        recommendation="R2",
+    )
